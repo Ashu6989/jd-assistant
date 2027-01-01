@@ -2,59 +2,136 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JD Assistant</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
-    textarea { width: 100%; height: 80px; font-size: 16px; padding: 8px; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; line-height: 1.5; }
+    textarea, select { width: 100%; font-size: 16px; padding: 8px; box-sizing: border-box; }
+    textarea { height: 80px; }
+    label { display: block; margin-top: 12px; }
     button { margin-top: 8px; padding: 8px 20px; font-size: 16px; cursor: pointer; }
-    #answer { white-space: pre-wrap; margin-top: 24px; line-height: 1.5; }
-    #sources { color: #555; font-size: 14px; }
+    section { margin-bottom: 48px; }
+    .output { white-space: pre-wrap; margin-top: 24px; }
+    .small { color: #555; font-size: 14px; }
   </style>
 </head>
 <body>
   <h1>JD Assistant</h1>
-  <p>Ask anything about the job descriptions.</p>
-  <textarea id="question" placeholder="e.g. Which companies ask for SQL?"></textarea>
-  <button id="ask-btn">Ask</button>
-  <div id="answer"></div>
-  <ul id="sources"></ul>
+
+  <section>
+    <p>Ask anything about the job descriptions.</p>
+    <textarea id="question" aria-label="Question" placeholder="e.g. Which companies ask for SQL?"></textarea>
+    <button id="ask-btn">Ask</button>
+    <label><input type="checkbox" id="use-tools"> Let the model choose a tool (slower, can also check your skills below)</label>
+    <div id="answer" class="output"></div>
+    <ul id="sources" class="small"></ul>
+  </section>
+
+  <section>
+    <h2>Skill gap check</h2>
+    <label for="jd">Job description</label>
+    <select id="jd"></select>
+    <label for="skills">Your skills</label>
+    <textarea id="skills" placeholder="e.g. Python, SQL, pandas, FastAPI, Git"></textarea>
+    <button id="gap-btn">Check my gap</button>
+    <div id="gap-status" class="output"></div>
+    <div id="gap-result"></div>
+  </section>
 
   <script>
-    const btn = document.getElementById("ask-btn");
+    const $ = (id) => document.getElementById(id);       // short name for a call used everywhere
 
-    btn.addEventListener("click", async () => {
-      const question = document.getElementById("question").value.trim();
+    // Send JSON to our API and return the JSON reply. Both buttons use this.
+    async function post(url, body) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error("Server error " + res.status);
+      return res.json();
+    }
+
+    // Add a heading and a bullet list. textContent shows text as text, so nothing from
+    // the model or a JD can run as HTML.
+    function addList(parent, title, items) {
+      const h = document.createElement("h3");
+      h.textContent = title + " (" + items.length + ")";
+      const ul = document.createElement("ul");
+      for (const text of items) {
+        const li = document.createElement("li");
+        li.textContent = text;
+        ul.appendChild(li);
+      }
+      parent.append(h, ul);
+    }
+
+    const secondsSince = (start) => ((Date.now() - start) / 1000).toFixed(1);
+
+    $("ask-btn").addEventListener("click", async () => {
+      const question = $("question").value.trim();
       if (!question) return;
-
-      const answerDiv = document.getElementById("answer");
-      const sourcesList = document.getElementById("sources");
-      answerDiv.textContent = "Thinking...";
-      sourcesList.innerHTML = "";
-      btn.disabled = true;
-
+      const useTools = $("use-tools").checked;
+      $("answer").textContent = "Thinking...";
+      $("sources").replaceChildren();                    // empty the list
+      $("ask-btn").disabled = true;
+      const start = Date.now();
       try {
-        const start = Date.now();
-        const res = await fetch("/ask", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: question }),
-        });
-        if (!res.ok) throw new Error("Server error " + res.status);
-
-        const data = await res.json();
-        const secs = ((Date.now() - start) / 1000).toFixed(1);
-        answerDiv.textContent = data.answer + "\n\nAnswered in " + secs + " s";
+        const data = useTools
+          ? await post("/chat", { question: question, skills: $("skills").value })
+          : await post("/ask", { question: question });
+        let note = "Answered in " + secondsSince(start) + " s";
+        if (useTools) note += " | tools: " + (data.tools_used.join(", ") || "none");
+        $("answer").textContent = data.answer + "\n\n" + note;
         for (const s of data.sources) {
           const li = document.createElement("li");
           li.textContent = s;
-          sourcesList.appendChild(li);
+          $("sources").appendChild(li);
         }
       } catch (err) {
-        answerDiv.textContent = "Something went wrong: " + err.message;
+        $("answer").textContent = "Something went wrong: " + err.message;
       } finally {
-        btn.disabled = false;
+        $("ask-btn").disabled = false;
       }
     });
+
+    $("gap-btn").addEventListener("click", async () => {
+      const skills = $("skills").value.trim();
+      if (!skills) { $("gap-status").textContent = "Type your skills first."; return; }
+      $("gap-status").textContent = "Comparing... this can take a minute.";
+      $("gap-result").replaceChildren();
+      $("gap-btn").disabled = true;
+      const start = Date.now();
+      try {
+        const data = await post("/gap", { source: $("jd").value, skills: skills });
+        const items = data.requirements;
+        $("gap-status").textContent = "You have " + data.score + "% of the required skills ("
+          + secondsSince(start) + " s)";
+        addList($("gap-result"), "Have",
+          items.filter((r) => r.have).map((r) => r.requirement + " (from: " + r.evidence + ")"));
+        addList($("gap-result"), "Missing (required)",
+          items.filter((r) => !r.have && r.required).map((r) => r.requirement));
+        addList($("gap-result"), "Missing (nice to have)",
+          items.filter((r) => !r.have && !r.required).map((r) => r.requirement));
+        const advice = document.createElement("p");
+        advice.textContent = "Advice: " + data.advice;
+        $("gap-result").appendChild(advice);
+      } catch (err) {
+        $("gap-status").textContent = "Something went wrong: " + err.message;
+      } finally {
+        $("gap-btn").disabled = false;
+      }
+    });
+
+    // Fill the dropdown when the page opens.
+    fetch("/jds").then((res) => res.json()).then((names) => {
+      for (const name of names) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        $("jd").appendChild(option);
+      }
+    }).catch(() => { $("gap-status").textContent = "Could not load the list of JDs."; });
   </script>
 </body>
 </html>
