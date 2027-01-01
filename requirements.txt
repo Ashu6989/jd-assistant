@@ -1,0 +1,13 @@
+# Direct dependencies only; pip installs what these need. Tested with Python 3.14 on Windows.
+chromadb==1.5.9
+fastapi==0.166.0
+httpx==0.29.0
+numpy==2.5.5
+ollama==0.6.5
+pydantic==2.14.4
+pypdf==7.3.1
+pytest==9.2.0
+python-docx==1.2.0
+rank-bm25==0.2.2
+sentence-transformers==6.3.0
+uvicorn==0.56.0
